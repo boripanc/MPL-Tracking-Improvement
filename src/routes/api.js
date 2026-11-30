@@ -22,6 +22,17 @@ function text(value, field, max, { required = false, min = 0 } = {}) {
   return v;
 }
 
+// Ticket pulse group filter: a JSON array of Freshservice group names (empty or missing = every group).
+function ticketGroups(value) {
+  if (value === undefined || value === '') return [];
+  let list;
+  try { list = JSON.parse(String(value)); } catch (e) { list = null; }
+  if (!Array.isArray(list) || list.length > 100 || !list.every((g) => typeof g === 'string' && g.trim() && g.length <= 200)) {
+    throw new HttpError(400, 'groups must be a JSON array of group names');
+  }
+  return [...new Set(list.map((g) => g.trim()))];
+}
+
 function id(value, field = 'id') {
   const n = Number(value);
   if (!Number.isInteger(n) || n <= 0 || n > 2147483647) throw new HttpError(400, `${field} must be a positive integer`);
@@ -399,7 +410,7 @@ function apiRouter({ pool, config, certificates, runtime, pgp, securityMaterial,
     if (!['', 'day', 'week', 'month', 'year'].includes(view)) throw new HttpError(400, 'view must be day, week, month or year');
     const month = req.query.month || '';
     if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError(400, 'month must look like 2026-10');
-    return tickets.pulse({ ...range(req.query, config), view: view === 'day' ? '' : view, month });
+    return tickets.pulse({ ...range(req.query, config), view: view === 'day' ? '' : view, month, groups: ticketGroups(req.query.groups) });
   }));
 
   router.get('/tickets/:id', handle(async (req) => {

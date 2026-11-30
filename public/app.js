@@ -76,7 +76,7 @@ function loadMeta() {
     if (S.tab !== 'secmat') get('api/security-material').then(function (d) { if (d.enabled) setSecmatBadge(d.summary); }).catch(function () {});
     if (S.tab !== 'locks') get('api/locks').then(function (d) { setRuntimeBadges('locks', d); }).catch(function () {});
     if (S.tab !== 'queues') get('api/queues').then(function (d) { setRuntimeBadges('queues', d); }).catch(function () {});
-    if (S.tab !== 'tickets') get('api/tickets/pulse', rangeParams()).then(setTicketBadge).catch(function () {});
+    if (S.tab !== 'tickets') get('api/tickets/pulse', withRange({ groups: tkGroupParam() })).then(setTicketBadge).catch(function () {});
   });
 }
 function refreshAll() {
@@ -1230,6 +1230,52 @@ var TP = {
   year: { label: 'Yearly', span: 'in the last 5 years', cur: 'This year', prev: 'last year' }
 };
 if (!TP[S.tp]) S.tp = 'day';
+// Group filter for the whole Ticket pulse page (Freshservice agent groups); empty = every group. Remembered per browser.
+S.tkGroups = [];
+try { S.tkGroups = JSON.parse(localStorage.getItem('cpiec-tkgroups') || '[]'); } catch (e) {}
+if (!Array.isArray(S.tkGroups)) S.tkGroups = [];
+function tkGroupParam() { return S.tkGroups.length ? JSON.stringify(S.tkGroups) : ''; }
+function setTicketGroups(list) {
+  S.tkGroups = list;
+  try { localStorage.setItem('cpiec-tkgroups', JSON.stringify(list)); } catch (e) {}
+  S.tf.grp = '';
+  return loadTickets().catch(fail);
+}
+function tkGroupLabel() {
+  var g = S.tkGroups;
+  return !g.length ? 'All groups' : g.length === 1 ? g[0] : g.length + ' groups';
+}
+// Drop-down with one checkbox per group; the page reloads when it closes (or on Apply).
+function tkGroupPicker(d) {
+  var all = d.groups.all.slice(), have = {};
+  all.forEach(function (g) { have[g.name] = true; });
+  S.tkGroups.forEach(function (n) { if (!have[n]) all.push({ name: n, n: 0, open: 0 }); });
+  return '<details class="dd" id="tk-grp-dd"><summary class="btn' + (S.tkGroups.length ? ' on' : '') + '" title="Filter the whole page by Freshservice group">Group: ' + esc(tkGroupLabel()) + ' ▾</summary>' +
+    '<div class="dd-menu" role="group" aria-label="Groups">' +
+      '<div class="row dd-head"><button class="btn sm" id="tk-grp-all">All groups</button><span class="sp"></span><button class="btn sm pri" id="tk-grp-apply">Apply</button></div>' +
+      '<div class="dd-list">' + (all.length ? all.map(function (g) {
+        return '<label><input type="checkbox" value="' + esc(g.name) + '"' + (S.tkGroups.indexOf(g.name) >= 0 ? ' checked' : '') + '><span>' + esc(g.name) + '</span>' +
+          '<span class="muted small">' + fmt(g.open) + ' open</span></label>';
+      }).join('') : '<div class="empty">No groups in the tickets yet.</div>') + '</div></div></details>';
+}
+function bindTicketGroupPicker() {
+  var dd = $('#tk-grp-dd');
+  if (!dd) return;
+  var picked = function () { return $$('#tk-grp-dd input[type=checkbox]').filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); };
+  var apply = function () {
+    var next = picked();
+    dd.open = false;
+    if (next.slice().sort().join('\n') !== S.tkGroups.slice().sort().join('\n')) setTicketGroups(next);
+  };
+  dd.ontoggle = function () { if (!dd.open) apply(); };
+  $('#tk-grp-apply').onclick = function (e) { e.preventDefault(); apply(); };
+  $('#tk-grp-all').onclick = function (e) { e.preventDefault(); $$('#tk-grp-dd input[type=checkbox]').forEach(function (c) { c.checked = false; }); apply(); };
+  // Close when clicking elsewhere on the page.
+  if (!S.tkGrpDocBound) {
+    S.tkGrpDocBound = true;
+    document.addEventListener('click', function (e) { var x = $('#tk-grp-dd'); if (x && x.open && !x.contains(e.target)) x.open = false; });
+  }
+}
 // Monthly view: '' = trend of the last 12 months, or one month as YYYY-MM.
 S.tkMonth = '';
 function monthName(ym) { return MONTHS[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4); }
@@ -1347,7 +1393,7 @@ function bindRows(root, rows) {
 function loadTickets() {
   var v = $('#v-tickets');
   if (!v.innerHTML) v.innerHTML = '<div class="empty">Loading…</div>';
-  return get('api/tickets/pulse', withRange({ view: S.tp, month: tkPicked() })).then(function (d) {
+  return get('api/tickets/pulse', withRange({ view: S.tp, month: tkPicked(), groups: tkGroupParam() })).then(function (d) {
     setTicketBadge(d);
     if (!d.enabled) {
       v.innerHTML = '<div class="card"><h2>Ticket pulse is not available yet</h2><p class="muted">' + esc(d.reason) + '</p></div>';
@@ -1360,8 +1406,10 @@ function loadTickets() {
       '<div class="filters"><span class="muted small">View</span><div class="seg" role="group" aria-label="View">' +
         Object.keys(TP).map(function (x) { return '<button class="btn' + (x === S.tp ? ' on' : '') + '" data-tp="' + x + '" aria-pressed="' + (x === S.tp) + '">' + TP[x].label + '</button>'; }).join('') +
       '</div>' + (S.tp === 'month' ? '<select id="tk-month-pick" aria-label="Month">' + opts([['', 'Last 12 months']].concat(tkMonths().map(function (m) { return [m, monthName(m)]; })), S.tkMonth) + '</select>' : '') +
+      tkGroupPicker(d) +
       '<span class="muted small">' + esc(S.tp === 'day' ? 'Uses the period picker at the top.' : 'Charts and figures cover ' + span + (tkPicked() ? ', per day' : '') + '.') + '</span>' +
       '<span class="sp"></span><span class="muted small">Newest ticket change ' + esc(dt(d.lastChange)) + '</span></div>' +
+      (S.tkGroups.length ? '<div class="card tk-grp-note"><span>Showing only ' + (S.tkGroups.length === 1 ? 'group ' : 'groups ') + S.tkGroups.map(function (g) { return '<b>' + esc(g) + '</b>'; }).join(', ') + ' on this page: ' + fmt(d.total) + ' tickets.</span> <button class="btn sm" id="tk-grp-clear">Show all groups</button></div>' : '') +
       (d.stale ? '<div class="card" style="margin-bottom:16px"><b class="bad">The ticket data may be out of date:</b> <span class="muted">the newest ticket change is from ' + esc(d.lastChange ? dt(d.lastChange) : 'never') + ', more than ' + d.staleHours + ' hours ago. Run the n8n workflow "FreshServices Tickets" (and check its Freshservice cookie) to refresh it.</span></div>' : '') +
       '<div class="grid kpis" id="tk-kpis"></div>' +
       '<div class="grid two mt">' +
@@ -1386,8 +1434,10 @@ function loadTickets() {
             (d.byPending.length ? '<h3>Pending reasons</h3>' + countTable(d.byPending, 'tp', '', ['Reason']) : '') + '</div></div>' +
           '<div><h3>Top sub-categories <small>tickets created ' + esc(span) + '</small></h3><div class="scroll">' + countTable(d.bySubCategory, 'tc', 'No tickets created in this period.', ['Sub-category']).replace('<th class="num">Open</th>', '<th class="num">Created</th>') + '</div></div>' +
         '</div></details>' +
-      '<p class="muted small">Freshservice tickets from the database table the n8n workflow "FreshServices Tickets" fills. Open = any status except Resolved and Closed. Tickets tagged noncharge and changes (Change Process Type Standard, Normal or Emergency) are left out everywhere on this page. Due soon = due within ' + d.dueSoonHours + ' hours (TICKETS_DUE_SOON_HOURS).</p>';
+      '<p class="muted small">Freshservice tickets from the database table the n8n workflow "FreshServices Tickets" fills. Open = any status except Resolved and Closed. Tickets tagged noncharge and changes (Change Process Type Standard, Normal or Emergency) are left out everywhere on this page. The Group filter at the top narrows every figure, chart and list on this page; it only changes what you see, never the data. Due soon = due within ' + d.dueSoonHours + ' hours (TICKETS_DUE_SOON_HOURS).</p>';
     $('#tf-q').value = S.tf.q;
+    bindTicketGroupPicker();
+    if ($('#tk-grp-clear')) $('#tk-grp-clear').onclick = function () { setTicketGroups([]); };
     if ($('#tk-month-pick')) $('#tk-month-pick').onchange = function () { S.tkMonth = this.value; S.tm = 'all'; loadTickets().catch(fail); };
     $('#tk-break').ontoggle = function () { try { localStorage.setItem('cpiec-tkbreak', this.open ? '1' : '0'); } catch (e) {} };
     $$('#v-tickets [data-tp]').forEach(function (b) { if (b.tagName === 'BUTTON') b.onclick = function () { if (b.dataset.tp !== S.tp) setTicketView(b.dataset.tp); }; });

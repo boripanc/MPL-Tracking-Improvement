@@ -117,15 +117,17 @@ function createTicketStore({ pool, config }) {
   const missing = (r) => `array_remove(ARRAY[${CLOSURE_FIELDS.map((f) =>
     `CASE WHEN COALESCE(regexp_replace(${r}.${f.key}, '<[^>]*>|&nbsp;|\\s', '', 'g'), '') = '' THEN '${f.key}' END`).join(', ')}], NULL)`;
 
-  const tk = (src) => `tk AS (
+  const tk = (src, name = 'tk') => `${name} AS (
   SELECT ${src.select},
     COALESCE(${quoteIdent(COLUMNS.status.col)}, '') IN (${closedList}) AS closed
   FROM ${table.sql}
   ${src.where})`;
 
+  // groups: Freshservice agent groups to show ('(none)' = tickets without a group); empty = every group. Filters the
+  // whole page; the table itself is never changed.
   // view: '' (the selected period, per day or hour) or 'week' / 'month' / 'year' (the last BUCKETS[view] weeks,
   // months or years up to now, one bar each).
-  async function pulse({ from, to, tz, view = '', month = '' }) {
+  async function pulse({ from, to, tz, view = '', month = '', groups = [] }) {
     const src = await source();
     if (!src.ok) return { enabled: false, reason: src.reason };
     const sql = `WITH p AS (SELECT $1::jsonb AS j),
@@ -152,7 +154,10 @@ rng AS (
          tz, soon, CASE WHEN mo IS NULL THEN view END AS view, mo, ms,
          ((ms AT TIME ZONE tz) + interval '1 month') AT TIME ZONE tz AS me
   FROM rng1),
-${tk(src)},
+${tk(src, 'tka')},
+-- Group filter; ga is empty when every group is shown.
+ga AS (SELECT ARRAY(SELECT jsonb_array_elements_text(j->'groups')) AS g FROM p),
+tk AS (SELECT tka.* FROM tka, ga WHERE cardinality(ga.g) = 0 OR COALESCE(NULLIF(btrim(tka.grp), ''), '(none)') = ANY (ga.g)),
 o AS (SELECT tk.*, now() - created_at AS age FROM tk WHERE NOT closed),
 created AS (SELECT tk.* FROM tk, rng WHERE created_at >= rng.f AND created_at < rng.t),
 resolved AS (SELECT tk.* FROM tk, rng WHERE closed AND updated_at >= rng.f AND updated_at < rng.t),
@@ -170,8 +175,13 @@ buckets AS (
   FROM rng, b)
 SELECT json_build_object(
   'range', (SELECT json_build_object('from', f, 'to', t, 'unit', (SELECT unit FROM b), 'month', mo) FROM rng),
-  'lastChange', (SELECT max(updated_at) FROM tk),
+  'lastChange', (SELECT max(updated_at) FROM tka),
   'total', (SELECT count(*) FROM tk),
+  'groups', json_build_object(
+    'selected', (SELECT to_json(g) FROM ga),
+    'all', (SELECT COALESCE(json_agg(x ORDER BY x.name = '(none)', x.name), '[]') FROM (
+        SELECT COALESCE(NULLIF(btrim(grp), ''), '(none)') AS name, count(*) AS n, count(*) FILTER (WHERE NOT closed) AS open
+        FROM tka GROUP BY 1) x)),
   'kpi', json_build_object(
     'open', (SELECT count(*) FROM o),
     'overdue', (SELECT count(*) FROM o WHERE due_by < now()),
@@ -228,7 +238,7 @@ SELECT json_build_object(
       ORDER BY (due_by < now()) DESC NULLS LAST, due_by NULLS LAST, created_at
       LIMIT 1000) x)
 ) AS result`;
-    const { rows } = await pool.query(sql, [JSON.stringify({ from, to, tz, view, month, buckets: BUCKETS[view] || 0, soonHours: config.tickets.dueSoonHours, closureGroups: config.tickets.closureGroups || [] })]);
+    const { rows } = await pool.query(sql, [JSON.stringify({ from, to, tz, view, month, groups, buckets: BUCKETS[view] || 0, soonHours: config.tickets.dueSoonHours, closureGroups: config.tickets.closureGroups || [] })]);
     const data = rows[0].result;
     data.open.forEach((t) => { t.link = ticketLink(config.tickets.linkTemplate, t.id); });
     data.closure.stored = src.closureStored;

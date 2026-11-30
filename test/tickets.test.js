@@ -96,6 +96,31 @@ test('noncharge tickets and Standard / Normal / Emergency changes are left out',
   assert.equal((await api.call('GET', '/api/tickets/INC-206')).status, 200);
 });
 
+test('the group filter narrows every figure and list but keeps the full group list', async () => {
+  const q = (g) => '/api/tickets/pulse?groups=' + encodeURIComponent(JSON.stringify(g));
+  const d = (await api.call('GET', q(['CPI Support']))).body;
+  assert.equal(d.total, 3); // INC-103, SR-104, INC-106
+  assert.equal(d.kpi.open, 2);
+  assert.equal(d.kpi.overdue, 1);
+  assert.equal(d.kpi.unassigned, 1);
+  assert.equal(d.kpi.created, 1); // SR-104
+  assert.equal(d.kpi.resolved, 0);
+  assert.deepEqual(d.byGroup.map((g) => g.name), ['CPI Support']);
+  assert.deepEqual(d.open.map((t) => t.id).sort(), ['INC-103', 'SR-104']);
+  assert.ok(d.month.rows.every((t) => t.grp === 'CPI Support'));
+  assert.deepEqual(d.groups.selected, ['CPI Support']);
+  // The picker still lists every group (excluded tickets do not count).
+  assert.deepEqual(d.groups.all.map((g) => [g.name, g.n, g.open]), [['CPI Support', 3, 2], ['EDI Support', 4, 2]]);
+  const both = (await api.call('GET', q(['CPI Support', 'EDI Support']))).body;
+  assert.equal(both.total, 7);
+  assert.equal((await api.call('GET', q(['Nobody']))).body.total, 0);
+  assert.equal((await api.call('GET', '/api/tickets/pulse?groups=')).body.total, 7);
+  assert.equal((await api.call('GET', '/api/tickets/pulse?groups=CPI')).status, 400);
+  assert.equal((await api.call('GET', '/api/tickets/pulse?groups=' + encodeURIComponent('[1]'))).status, 400);
+  // Nothing is deleted: the unfiltered page still sees every ticket.
+  assert.equal((await api.call('GET', '/api/tickets/pulse')).body.total, 7);
+});
+
 test('ticket detail returns the description and last comment', async () => {
   const r = await api.call('GET', '/api/tickets/INC-102');
   assert.equal(r.status, 200);
